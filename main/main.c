@@ -13,6 +13,7 @@
 #include "closer_udp.h"
 #include "closer_wifi_web.h"
 #include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -881,6 +882,84 @@ static void stats_task(void *arg) {
     }
 }
 
+// ------------------------------------------------------------------ servo tester
+// A hobby servo on CONFIG_TURTLE_SERVO_GPIO (25: on the header next to GND and 5V, so a servo's plug fits those three
+// pins): 50 pulses a second, 500 to 2500 µs (1500: the middle), from the LED PWM peripheral (LEDC, 14 bits: ~1.2 µs
+// steps). Hold one position, or sweep 1000 <-> 2000 µs (1.5 s each way). Off at every start: a servo plugged in doesn't
+// move by itself.
+#define SERVO_MIN_US 500
+#define SERVO_MAX_US 2500
+#define SERVO_SWEEP_LO 1000
+#define SERVO_SWEEP_HI 2000
+#define SERVO_SWEEP_STEP (1000.0f / 75)          // per 20 ms: 1.5 s from one end to the other
+
+typedef enum { SERVO_OFF, SERVO_HOLD, SERVO_SWEEP } servo_mode_t;
+static servo_mode_t servo_mode;
+static int servo_us = 1500;                      // the position held (and where a sweep starts)
+static float sweep_us, sweep_dir = 1;
+static esp_timer_handle_t sweep_timer;
+static bool servo_ready;
+
+static void servo_output(float us) {
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, (uint32_t)(us * (1 << 14) / 20000.0f + 0.5f));
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);      // (also starts the pulses again after ledc_stop)
+}
+
+static void sweep_cb(void *arg) {
+    sweep_us += sweep_dir * SERVO_SWEEP_STEP;
+    if (sweep_us >= SERVO_SWEEP_HI) { sweep_us = SERVO_SWEEP_HI; sweep_dir = -1; }
+    if (sweep_us <= SERVO_SWEEP_LO) { sweep_us = SERVO_SWEEP_LO; sweep_dir = 1; }
+    servo_output(sweep_us);
+}
+
+static void servo_init(void) {
+#if CONFIG_TURTLE_SERVO_GPIO >= 0
+    ledc_timer_config_t tc = {.speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_14_BIT,
+                              .timer_num = LEDC_TIMER_0, .freq_hz = 50, .clk_cfg = LEDC_AUTO_CLK};
+    ledc_channel_config_t cc = {.gpio_num = CONFIG_TURTLE_SERVO_GPIO, .speed_mode = LEDC_LOW_SPEED_MODE,
+                                .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0, .duty = 0};
+    const esp_timer_create_args_t ta = {.callback = sweep_cb, .name = "servo-sweep"};
+    if (ledc_timer_config(&tc) != ESP_OK || ledc_channel_config(&cc) != ESP_OK || esp_timer_create(&ta, &sweep_timer) != ESP_OK) {
+        ESP_LOGE(TAG, "servo output on GPIO %d not available", CONFIG_TURTLE_SERVO_GPIO);
+        return;
+    }
+    ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);         // low: no pulses until asked
+    servo_ready = true;
+#endif
+}
+
+static void servo_set(servo_mode_t m, int us) {
+    if (!servo_ready) return;
+    if (us >= SERVO_MIN_US && us <= SERVO_MAX_US) servo_us = us;
+    esp_timer_stop(sweep_timer);                 // (an error when it wasn't running: fine)
+    servo_mode = m;
+    if (m == SERVO_OFF) ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
+    else if (m == SERVO_HOLD) servo_output(servo_us);
+    else {
+        sweep_us = servo_us < SERVO_SWEEP_LO ? SERVO_SWEEP_LO : servo_us > SERVO_SWEEP_HI ? SERVO_SWEEP_HI : servo_us;
+        servo_output(sweep_us);
+        esp_timer_start_periodic(sweep_timer, 20000);
+    }
+}
+
+// "off", "sweep" or the pulse width in µs (the position held); false if it isn't one of those.
+static bool servo_from_text(const char *t) {
+    char *end;
+    long us = strtol(t, &end, 10);
+    if (strcmp(t, "off") == 0) servo_set(SERVO_OFF, 0);
+    else if (strcmp(t, "sweep") == 0) servo_set(SERVO_SWEEP, 0);
+    else if (end != t && *end == 0 && us >= SERVO_MIN_US && us <= SERVO_MAX_US) servo_set(SERVO_HOLD, (int)us);
+    else return false;
+    return true;
+}
+
+// ,"servo":1500 while holding a position; ,"servo":"off"|"sweep","servo_us":1500 otherwise (nothing without a servo output)
+static int servo_json(char *out, size_t len) {
+    if (!servo_ready) return snprintf(out, len, "%s", "");
+    if (servo_mode == SERVO_HOLD) return snprintf(out, len, ",\"servo\":%d", servo_us);
+    return snprintf(out, len, ",\"servo\":\"%s\",\"servo_us\":%d", servo_mode == SERVO_OFF ? "off" : "sweep", servo_us);
+}
+
 // ------------------------------------------------------------------ web page
 
 static esp_err_t page_get(httpd_req_t *req) {
@@ -890,18 +969,20 @@ static esp_err_t page_get(httpd_req_t *req) {
 }
 
 static esp_err_t led_get(httpd_req_t *req) {
-    char out[192];
-    snprintf(out, sizeof out, "{\"hex\":\"%02x%02x%02x\",\"brightness\":%d,\"mode\":\"%s\",\"fw\":\"%s\",\"host\":\"%s\"}",
-             rgb[0], rgb[1], rgb[2], brightness, wifi_mode ? "wifi" : "fixed", closer_demo_version(), closer_demo_name());
+    char out[256], sv[48];
+    servo_json(sv, sizeof sv);
+    snprintf(out, sizeof out, "{\"hex\":\"%02x%02x%02x\",\"brightness\":%d,\"mode\":\"%s\",\"fw\":\"%s\",\"host\":\"%s\"%s}",
+             rgb[0], rgb[1], rgb[2], brightness, wifi_mode ? "wifi" : "fixed", closer_demo_version(), closer_demo_name(), sv);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, out);
 }
 
 // What Bluetooth pages see (and get told about at once): kept short, it must fit in one notification.
 static void publish_state(void) {
-    char out[64];
-    snprintf(out, sizeof out, "{\"hex\":\"%02x%02x%02x\",\"brightness\":%d,\"mode\":\"%s\"}", rgb[0], rgb[1], rgb[2],
-             brightness, wifi_mode ? "wifi" : "fixed");
+    char out[128], sv[48];
+    servo_json(sv, sizeof sv);
+    snprintf(out, sizeof out, "{\"hex\":\"%02x%02x%02x\",\"brightness\":%d,\"mode\":\"%s\"%s}", rgb[0], rgb[1], rgb[2],
+             brightness, wifi_mode ? "wifi" : "fixed", sv);
     closer_ble_set_state(out);
 }
 
@@ -913,10 +994,14 @@ static int parse_brightness(const char *t) {
 }
 
 // "rrggbb" or "rrggbb,brightness" (a colour: back to the fixed colour), ",brightness" (brightness only),
-// "mode=wifi" or "mode=fixed". From the WebSocket and from Bluetooth.
+// "mode=wifi" or "mode=fixed", "servo=off|sweep|<µs>". From the WebSocket and from Bluetooth.
 static void set_from_text(const char *t) {
     unsigned int c;
     int b;
+    if (strncmp(t, "servo=", 6) == 0) {
+        if (servo_from_text(t + 6)) publish_state();
+        return;
+    }
     if (strncmp(t, "mode=", 5) == 0) {
         wifi_mode = strcmp(t + 5, "wifi") == 0;
         apply_led();
@@ -975,11 +1060,25 @@ static esp_err_t led_post(httpd_req_t *req) {
     return httpd_resp_sendstr(req, "ok");
 }
 
+// POST /api/servo?set=off|sweep|<µs> (the page without its WebSocket); GET: the state, as in /api/led.
+static esp_err_t servo_post(httpd_req_t *req) {
+    touch(req);
+    char q[48], v[16];
+    if (!servo_ready) { httpd_resp_set_status(req, "503 Service Unavailable"); return httpd_resp_sendstr(req, "no servo output"); }
+    if (httpd_req_get_url_query_str(req, q, sizeof q) != ESP_OK || httpd_query_key_value(q, "set", v, sizeof v) != ESP_OK ||
+        !servo_from_text(v)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "set=off, sweep or 500..2500 (µs)");
+    }
+    publish_state();
+    return httpd_resp_sendstr(req, "ok");
+}
+
 static void web_start(void) {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.lru_purge_enable = true;
     cfg.stack_size = 6144;
-    cfg.max_uri_handlers = 16;       // (15 in use: 9 here, 3 for the Wi-Fi settings page, 3 for the UDP test)
+    cfg.max_uri_handlers = 18;       // (16 in use: 10 here, 3 for the Wi-Fi settings page, 3 for the UDP test)
     cfg.send_wait_timeout = 2;       // a stalled viewer must not hold the others up for long
     httpd_handle_t srv;
     ESP_ERROR_CHECK(httpd_start(&srv, &cfg));
@@ -988,6 +1087,7 @@ static void web_start(void) {
         {.uri = "/", .method = HTTP_GET, .handler = page_get},
         {.uri = "/api/led", .method = HTTP_GET, .handler = led_get},
         {.uri = "/api/led", .method = HTTP_POST, .handler = led_post},
+        {.uri = "/api/servo", .method = HTTP_POST, .handler = servo_post},     // since 1.17.0 (GET: /api/led has it)
         {.uri = "/api/wifi", .method = HTTP_GET, .handler = wifi_get},
         {.uri = "/api/wifi/history", .method = HTTP_GET, .handler = history_get},
         {.uri = "/api/wifi/aps", .method = HTTP_GET, .handler = aps_get},
@@ -1010,6 +1110,7 @@ void app_main(void) {
     const esp_timer_create_args_t ta = {.callback = save_cb, .name = "save-led"};
     ESP_ERROR_CHECK(esp_timer_create(&ta, &save_timer));
     load_led();
+    servo_init();                          // since 1.17.0: servo tester on GPIO 25
     for (int i = 0; i < 3; i++) {          // since 1.1.0: three white blinks at start-up
         led_strip_set_pixel(strip, 0, 40, 40, 40);
         led_strip_refresh(strip);

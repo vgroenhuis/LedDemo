@@ -98,6 +98,18 @@ scan are ignored (the radio is away on other channels). After a lost connection 
 `ping_ms`, `ping_loss_pct` and `wifi_quality_pct`. `closer_demo_get_status()` now also gives the Wi-Fi phase,
 seconds without a connection, the gateway and the access point's BSSID.
 
+## Servo tester (since 1.17.0)
+
+A hobby servo plugs straight onto three neighbouring header pins: GND (brown or black wire), 5V (red) and GPIO 25
+(the signal: orange, yellow or white). The board sends 50 pulses a second, 500 to 2500 µs, from the LEDC PWM peripheral
+(`TURTLE_SERVO_GPIO` in menuconfig; -1 switches it off). The board's page and the Bluetooth page have a card for it:
+off, hold a position (slider, 1000 / middle / 2000 µs) or sweep 1000 <-> 2000 µs, 1.5 s each way. The pulses are off
+after every start, so a servo plugged in doesn't move by itself. Commands, on the WebSocket and over Bluetooth:
+`servo=<µs>`, `servo=sweep`, `servo=off`; without the WebSocket `POST /api/servo?set=...`. The state is in
+`GET /api/led` and the Bluetooth state: `"servo":1500` while holding, else `"servo":"off"|"sweep","servo_us":1500`.
+The 5V pin comes from USB: a big servo that stalls can pull it down and reset the board; power such one separately
+(with a shared GND).
+
 ## License
 
 MIT, see [LICENSE](LICENSE). The ESP-IDF framework and the `led_strip` component it downloads are Apache-2.0.

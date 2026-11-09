@@ -8,4 +8,11 @@ menu "Turtle demo"
         int "Default brightness in percent"
         default 25
         range 0 100
+    config TURTLE_SERVO_GPIO
+        int "GPIO of the servo tester's signal (-1: none)"
+        default 25
+        range -1 28
+        help
+            ESP32-C5-DevKitC-1: GPIO25 sits next to GND and 5V on the header, so a servo's three-pin plug fits there.
+            50 Hz pulses of 500 to 2500 µs, off until a page switches them on.
 endmenu

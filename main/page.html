@@ -18,6 +18,9 @@ small{display:block;margin-top:14px;color:var(--muted)}
 .modes button{padding:9px;border:0;background:none;color:var(--fg);font:inherit;cursor:pointer}
 .modes button.on{background:var(--accent);color:#fff}
 .hide{display:none}
+.three{grid-template-columns:1fr 1fr 1fr}.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+.steps button{padding:7px;border-radius:8px;border:1px solid var(--line);background:none;color:var(--fg);font:inherit;cursor:pointer}
+h2{font-size:1.1rem;margin:22px 0 6px}
 dl{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;margin:0;font-size:.95rem}dt{color:var(--muted)}dd{margin:0;font-variant-numeric:tabular-nums}
 .bar{height:8px;border-radius:4px;background:var(--line);margin:10px 0 14px;overflow:hidden}.bar i{display:block;height:100%;width:0;transition:width .4s,background .4s}
 table{width:100%;border-collapse:collapse;font-size:.88rem;margin-top:14px}td{padding:3px 4px;vertical-align:middle;border-top:1px solid var(--line)}
@@ -56,6 +59,17 @@ td:first-child{width:26px}.lamp{display:inline-block;width:14px;height:14px;bord
 <label for="br">Brightness <span id="bv"></span></label>
 <input id="br" type="range" min="0" max="100" value="25">
 <button class="off" id="off">Turn off</button>
+</div>
+<div id="servo" class="hide">
+<h2>Servo tester</h2>
+<p>Plug a servo onto the three pins GND, 5V and 25: brown or black wire to GND, red to 5V, orange, yellow or white to 25. Its pulses stop at every restart.</p>
+<div class="card">
+<div class="modes three"><button id="sOff">Off</button><button id="sHold">Hold</button><button id="sSweep">Sweep</button></div>
+<label for="sUs">Pulse width <span id="sv"></span></label>
+<input id="sUs" type="range" min="500" max="2500" step="10" value="1500">
+<div class="steps"><button data-us="1000">1000 µs</button><button data-us="1500">Middle</button><button data-us="2000">2000 µs</button></div>
+<small>Most servos turn over 1000 to 2000 µs; some go further, from 500 to 2500 µs. Push one past its end and it buzzes: go back a bit. Sweep moves from 1000 to 2000 µs and back, 1.5 s each way. A servo that jitters or resets the board needs more current than USB gives: power it separately (with a shared GND).</small>
+</div>
 </div>
 <small><a href="wifi" style="color:var(--accent)">Wi-Fi settings</a>: networks, band, access point, roaming, Bluetooth</small>
 <small><a href="udp" style="color:var(--accent)">UDP test</a>: round trips to the CloSer server, packet loss</small>
@@ -97,10 +111,21 @@ function poll(){fetch('api/wifi',{cache:'no-store'}).then(r=>r.json()).then(w=>{
   $('wLoss').textContent=w.loss==null?'–':w.loss+' % of the last 20';
   $('wAp').textContent=w.bssid?w.bssid+' · ch '+w.channel+(w.ssid?' · '+w.ssid:''):'–';
 }).catch(()=>{$('wState').textContent='The page lost the board';}).finally(()=>{if(mode==='wifi')wT=setTimeout(poll,1000);});}
+// The servo tester: "servo=<µs>", "servo=sweep", "servo=off" on the same WebSocket (else a plain request).
+let sMode='off',sPend=null,sRaf=0;
+function sSend(m){if(ws&&ws.readyState===1)ws.send('servo='+m);else fetch('api/servo?set='+m,{method:'POST'}).catch(()=>{});}
+function sShow(m,us){sMode=m;$('sv').textContent=us+' µs';
+  for(const[id,k]of[['sOff','off'],['sHold','hold'],['sSweep','sweep']])$(id).classList.toggle('on',m===k);}
+$('sUs').oninput=()=>{const us=$('sUs').value;sShow('hold',us);sPend=us;if(!sRaf)sRaf=requestAnimationFrame(()=>{sRaf=0;if(sPend!==null){sSend(sPend);sPend=null;}});};
+$('sOff').onclick=()=>{sShow('off',$('sUs').value);sSend('off');};
+$('sHold').onclick=()=>{sShow('hold',$('sUs').value);sSend($('sUs').value);};
+$('sSweep').onclick=()=>{sShow('sweep',$('sUs').value);sSend('sweep');};
+document.querySelectorAll('.steps button').forEach(b=>b.onclick=()=>{$('sUs').value=b.dataset.us;$('sUs').oninput();});
 ['#ff3030','#ff9000','#ffe000','#30d060','#2090ff','#a050ff'].forEach(c=>{const b=document.createElement('button');b.style.background=c;
   b.onclick=()=>{$('col').value=c;send();};$('pre').appendChild(b);});
 setMode('fixed',false);
 fetch('api/led').then(r=>r.json()).then(s=>{const hex='#'+s.hex;$('col').value=hex==='#000000'?'#00a0ff':hex;$('br').value=s.brightness;
-  show(hex==='#000000'?'var(--bg)':hex,s.brightness);if(s.mode==='wifi')setMode('wifi',false);$('ver').textContent='Firmware '+s.fw+' · '+s.host;
+  show(hex==='#000000'?'var(--bg)':hex,s.brightness);if(s.mode==='wifi')setMode('wifi',false);
+  if(s.servo!==undefined){$('servo').classList.remove('hide');const us=typeof s.servo==='number'?s.servo:s.servo_us;$('sUs').value=us;sShow(typeof s.servo==='number'?'hold':s.servo,us);}$('ver').textContent='Firmware '+s.fw+' · '+s.host;
   if(s.host&&s.host!=='turtle'){const t=s.host.replace(/^./,c=>c.toUpperCase());document.title=t;document.querySelector('h1').textContent=t;}}).catch(()=>{});
 </script></body></html>
