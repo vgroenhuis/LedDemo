@@ -12,17 +12,34 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_LWIP_SNTP_MAX_SERVERS=2
 CONFIG_HTTPD_WS_SUPPORT=y
-# Bluetooth LE control beside Wi-Fi (closer_ble): NimBLE, peripheral only, up to 3 phones/laptops at a time.
+# Bluetooth LE control beside Wi-Fi (closer_ble): NimBLE, up to 3 phones/laptops at a time.
+# Since 1.18.0 also central (a SpaceMouse paired over Bluetooth: spacemouse.c), with pairing and the bond kept in NVS.
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
-CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
-CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
-CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
+CONFIG_BT_NIMBLE_GATT_CLIENT=y
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=4
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247
-CONFIG_BT_NIMBLE_SECURITY_ENABLE=n
+CONFIG_BT_NIMBLE_SECURITY_ENABLE=y
+CONFIG_BT_NIMBLE_SM_SC=y
+CONFIG_BT_NIMBLE_NVS_PERSIST=y
+CONFIG_BT_NIMBLE_MAX_BONDS=4
 CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
 # Log and console on the USB port of the C5 itself (as in 1.12.0 and before)
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 
 # UDP test (closer_udp: two UDP sockets next to the web server, heartbeats and updates)
 CONFIG_LWIP_MAX_SOCKETS=16
+
+# PSRAM where a board has it (Turtle 3: N8R4), since 1.19.0. The same image runs without: then everything stays in
+# internal RAM as before. malloc() of more than 2 KB goes to PSRAM first (TLS buffers, the Bluetooth host, Wi-Fi/LWIP
+# buffers), with internal RAM as fallback; 32 KB internal kept back for DMA and the like.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=2048
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_DEFAULT=y
+# TLS buffers through malloc too (ESP-IDF keeps them internal by default): PSRAM if there, else internal RAM
+CONFIG_MBEDTLS_DEFAULT_MEM_ALLOC=y

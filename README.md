@@ -110,6 +110,42 @@ after every start, so a servo plugged in doesn't move by itself. Commands, on th
 The 5V pin comes from USB: a big servo that stalls can pull it down and reset the board; power such one separately
 (with a shared GND).
 
+## SpaceMouse over Bluetooth (since 1.18.0)
+
+A 3Dconnexion SpaceMouse Wireless (Bluetooth Edition) pairs with the board, which then acts as the Bluetooth central
+(the HID-over-GATT host, like a laptop) next to its own CloSer service for phones (`main/spacemouse.c`). The board's
+page has a SpaceMouse card: state, name, battery, report rate, the six axes as bars (±350 full scale), the buttons, and
+the raw reports plus the HID report map (`GET /api/spacemouse?map=1`) to check the decoding.
+
+- Pairing: put the SpaceMouse in Bluetooth pairing mode, press *Pair a SpaceMouse*. The board scans for 30 s (half
+  duty, active) and pairs ("Just Works", Secure Connections, bonded) with the first device whose name contains
+  "SpaceMouse"; other HID devices it hears are listed to pick by hand. The bond is kept in NVS (NimBLE NVS persist) and
+  the address in NVS namespace `spacemouse`.
+- Reconnect: while paired but not connected the board scans passively a tenth of the time (30 ms every 320 ms) for the
+  paired address (also directed advertising) and connects when it wakes up. *Forget* deletes the bond.
+- Decoding (as over USB): report 1 = 12 bytes, six int16 axes x, y, z, rx, ry, rz (or 6 bytes x, y, z with report 2 =
+  rx, ry, rz); report 3 = buttons, one bit each. No axis report for 0.6 s = at rest (zeros).
+- Commands, on the WebSocket and over Bluetooth: `sm=pair` (again: stop looking), `sm=forget`,
+  `sm=connect:aa:bb:cc:dd:ee:ff`; or `POST /api/spacemouse?action=pair|forget|connect&addr=...`. A page that sends
+  `spacemouse` on the WebSocket gets the state (`{"sm":1,...}`) on every change, at most 30 times a second.
+- Cost: Bluetooth security and the central role take ~16 KB of internal RAM (free heap ~54 KB at start vs ~70 KB in
+  1.17.0); NimBLE max connections 4 (3 phones + the SpaceMouse).
+- Updates: with Bluetooth busy there was too little RAM left for the download's TLS session (1.18.0/1.18.1 never got
+  a request to the server). Since 1.18.2 closer_demo stops Bluetooth (`closer_ble_stop()`) before downloading; it
+  stays off after a failed download until the next restart. A board still on 1.18.0/1.18.1 updates after switching
+  Bluetooth off on the Wi-Fi settings page.
+- 1.18.3: the "host ready" signal was lost in 1.18.2 (closer_ble set `running` only after starting the host task), so
+  the board never scanned; the page now shows whether Bluetooth is ready.
+- 1.19.1: `TCP_NODELAY` on WebSockets that get pushed updates. With Nagle, the second small write of each frame waited
+  for an ACK, and ACKs come late while Bluetooth keeps Wi-Fi in modem sleep: 1-3 frames a second instead of 30.
+
+## PSRAM (since 1.19.0)
+
+PSRAM is used where a board has it (Turtle 1 and Turtle 3: 4 MB); the same image runs without it
+(`CONFIG_SPIRAM_IGNORE_NOTFOUND`). `malloc()` of more than 2 KB goes to PSRAM first, internal RAM is the fallback;
+mbedTLS, the NimBLE host and Wi-Fi/LWIP buffers allocate through it. Turtle 1 with the SpaceMouse connected: ~58 KB
+internal RAM free (was ~49 KB). The stat `psram_free` shows on the lab demos page.
+
 ## License
 
 MIT, see [LICENSE](LICENSE). The ESP-IDF framework and the `led_strip` component it downloads are Apache-2.0.

@@ -835,6 +835,11 @@ static void ota_task(void *arg) {
     snprintf(url, sizeof url, "%s%s", S.base, path);
     ESP_LOGI(TAG, "Updating %s -> %s", S.version, version);
     closer_demo_set_message("installing an update");
+    // Bluetooth's RAM for the download: with Bluetooth busy (Turtle 1.18.0 with a SpaceMouse paired) too little was
+    // left for a second TLS session and the download never started. It stays off until the next start (the restart
+    // after the update, or after a failed one: the next restart of any kind).
+    closer_ble_stop();
+    vTaskDelay(pdMS_TO_TICKS(200));
 
     const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
     esp_ota_handle_t ota = 0;

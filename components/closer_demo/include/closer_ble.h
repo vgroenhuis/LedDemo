@@ -17,6 +17,7 @@
 // Needs CONFIG_BT_ENABLED and CONFIG_BT_NIMBLE_ENABLED (sdkconfig.defaults); without them these do nothing.
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -46,6 +47,13 @@ int closer_ble_conn_handles(int *out, int max);
 bool closer_ble_enabled(void);
 esp_err_t closer_ble_set_enabled(bool on);
 bool closer_ble_running(void);
+// For a demo that also uses Bluetooth as a central (Turtle: a SpaceMouse, since 1.18.0). Set before closer_ble_start():
+// before_start runs between nimble_port_init() and the host task (security settings, bond store); on_sync runs in the
+// host task once the host is ready, with the own address type to use for scans and connections.
+// Bluetooth off until the next start, to give its RAM (~30-40 KB: host and controller) to an update's download
+// (closer_demo's OTA calls it; with a SpaceMouse paired, Turtle 1.18.0 had too little left for a second TLS session).
+void closer_ble_stop(void);
+void closer_ble_set_host_hooks(void (*before_start)(void), void (*on_sync)(uint8_t own_addr_type));
 
 #ifdef __cplusplus
 }

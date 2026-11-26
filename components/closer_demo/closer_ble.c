@@ -13,6 +13,8 @@ int closer_ble_conn_handles(int *out, int max) { return 0; }
 bool closer_ble_enabled(void) { return false; }
 esp_err_t closer_ble_set_enabled(bool on) { return ESP_ERR_NOT_SUPPORTED; }
 bool closer_ble_running(void) { return false; }
+void closer_ble_set_host_hooks(void (*before_start)(void), void (*on_sync)(uint8_t own_addr_type)) {}
+void closer_ble_stop(void) {}
 
 #else
 
@@ -54,6 +56,8 @@ static uint8_t own_addr_type;
 static int conns;
 static uint32_t commands;
 static bool running;
+static void (*hook_before_start)(void);
+static void (*hook_on_sync)(uint8_t own_addr_type);
 
 static void advertise(void);
 
@@ -193,6 +197,7 @@ static void on_sync(void) {
         return;
     }
     advertise();
+    if (hook_on_sync) hook_on_sync(own_addr_type);
 }
 
 static void on_reset(int reason) { ESP_LOGW(TAG, "Bluetooth host reset (%d)", reason); }
@@ -248,9 +253,10 @@ esp_err_t closer_ble_start(const char *app, closer_ble_command_cb on_command) {
         ESP_LOGE(TAG, "GATT setup failed (%d)", rc);
         return ESP_FAIL;
     }
+    if (hook_before_start) hook_before_start();
     closer_demo_set_stat("ble_clients", 0);
+    running = true;                     // before the host task: its sync (and hook_on_sync) can come at once
     nimble_port_freertos_init(host_task);
-    running = true;
     ESP_LOGI(TAG, "advertising as %s", closer_demo_name());
     return ESP_OK;
 }
@@ -263,6 +269,20 @@ void closer_ble_set_state(const char *text) {
 }
 
 int closer_ble_connections(void) { return conns; }
+
+void closer_ble_stop(void) {
+    if (!running) return;
+    running = false;
+    conns = 0;
+    int rc = nimble_port_stop();        // (the host task then ends itself)
+    esp_err_t err = rc == 0 ? nimble_port_deinit() : ESP_FAIL;
+    ESP_LOGI(TAG, "Bluetooth stopped for an update (%d, %s)", rc, esp_err_to_name(err));
+}
+
+void closer_ble_set_host_hooks(void (*before_start)(void), void (*on_sync)(uint8_t own_addr_type)) {
+    hook_before_start = before_start;
+    hook_on_sync = on_sync;
+}
 
 void closer_ble_set_conn_handlers(closer_ble_conn_command_cb on_command, closer_ble_disconnect_cb on_disconnect) {
     conn_command_cb = on_command;

@@ -25,6 +25,17 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;margin:0;font-size:.
 .bar{height:8px;border-radius:4px;background:var(--line);margin:10px 0 14px;overflow:hidden}.bar i{display:block;height:100%;width:0;transition:width .4s,background .4s}
 table{width:100%;border-collapse:collapse;font-size:.88rem;margin-top:14px}td{padding:3px 4px;vertical-align:middle;border-top:1px solid var(--line)}
 td:first-child{width:26px}.lamp{display:inline-block;width:14px;height:14px;border-radius:50%;border:1px solid var(--line)}
+.axes{display:grid;grid-template-columns:2.2em 1fr 3.4em;gap:6px 10px;align-items:center;font-size:.9rem;margin-top:12px}
+.axes span{color:var(--muted)}.axes output{text-align:right;font-variant-numeric:tabular-nums}
+.ax{position:relative;height:12px;border-radius:6px;background:var(--line);overflow:hidden}
+.ax::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;background:var(--muted)}
+.ax i{position:absolute;top:0;bottom:0;background:var(--accent)}
+.btns{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}.btns b{min-width:44px;padding:4px 10px;border-radius:8px;border:1px solid var(--line);text-align:center;font-weight:500;color:var(--muted)}
+.btns b.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.row{display:flex;gap:8px;margin-top:12px}.row button,.found button{flex:1;padding:8px;border-radius:8px;border:1px solid var(--line);background:none;color:var(--fg);font:inherit;cursor:pointer}
+.row button.main{background:var(--accent);border-color:var(--accent);color:#fff}
+.found{margin-top:10px;display:grid;gap:6px}.found button{text-align:left;display:flex;justify-content:space-between;gap:8px}
+#smMsg{margin:8px 0 0;font-size:.9rem}details{margin-top:12px;font-size:.85rem;color:var(--muted)}details code{word-break:break-all}
 @keyframes blink{50%{opacity:0}}@keyframes breathe{0%,100%{opacity:.1}50%{opacity:1}}
 @keyframes dbl{0%,6%{opacity:1}6.1%,15%{opacity:.2}15.1%,21%{opacity:1}21.1%,100%{opacity:.2}}@keyframes flash{0%,10%{opacity:1}10.1%,100%{opacity:.2}}
 </style></head><body><main>
@@ -71,6 +82,20 @@ td:first-child{width:26px}.lamp{display:inline-block;width:14px;height:14px;bord
 <small>Most servos turn over 1000 to 2000 µs; some go further, from 500 to 2500 µs. Push one past its end and it buzzes: go back a bit. Sweep moves from 1000 to 2000 µs and back, 1.5 s each way. A servo that jitters or resets the board needs more current than USB gives: power it separately (with a shared GND).</small>
 </div>
 </div>
+<div id="sm">
+<h2>SpaceMouse</h2>
+<p>A 3Dconnexion SpaceMouse (Wireless Bluetooth Edition) paired to this board over Bluetooth: push, pull and twist the cap and watch its six axes here.</p>
+<div class="card">
+<dl><dt>State</dt><dd id="smState">…</dd><dt>Device</dt><dd id="smName">–</dd><dt>Battery</dt><dd id="smBat">–</dd><dt>Reports</dt><dd id="smRate">–</dd></dl>
+<div id="smMsg" style="color:var(--muted)"></div>
+<div class="found" id="smFound"></div>
+<div class="axes" id="smAxes"></div>
+<div class="btns" id="smBtns"></div>
+<div class="row"><button class="main" id="smPair">Pair a SpaceMouse</button><button id="smForget">Forget</button></div>
+<small>To pair: put the SpaceMouse in Bluetooth pairing mode (see its manual), then press <em>Pair</em>; the board looks for 30 s and pairs with the first device called SpaceMouse. It remembers it: after a restart, or when the SpaceMouse wakes up, it connects again by itself. A SpaceMouse pairs with one computer at a time, so pairing it here may unpair it from your laptop. The board needs Bluetooth switched on (Wi-Fi settings).</small>
+<details><summary>Raw reports</summary><div id="smRaw">–</div><a href="api/spacemouse?map=1" style="color:var(--accent)">HID report map</a></details>
+</div>
+</div>
 <small><a href="wifi" style="color:var(--accent)">Wi-Fi settings</a>: networks, band, access point, roaming, Bluetooth</small>
 <small><a href="udp" style="color:var(--accent)">UDP test</a>: round trips to the CloSer server, packet loss</small>
 <small><a href="https://closer.ram.eemcs.utwente.nl/labdemos/apps/turtle/bluetooth.html" target="_blank" rel="noopener" style="color:var(--accent)">Control over Bluetooth</a>: Chrome or Edge; installable, then it works without internet</small>
@@ -81,6 +106,8 @@ const show=(hex,br)=>{$('sw').style.background=hex;$('bv').textContent=br+' %';}
 // One WebSocket carries every step of the slider; without it (or while it reconnects) fall back to plain requests.
 let ws=null,pending=null,raf=0,postT;
 function connect(){try{ws=new WebSocket(new URL('ws',location.href).href.replace(/^http/,'ws'));
+  ws.onopen=()=>ws.send('spacemouse');
+  ws.onmessage=e=>{try{const m=JSON.parse(e.data);if(m.sm)smShow(m);}catch(x){}};
   ws.onclose=ws.onerror=()=>{ws=null;setTimeout(connect,1500);};}catch(e){ws=null;}}
 connect();
 function flush(){raf=0;const m=pending;pending=null;if(m===null)return;
@@ -123,6 +150,34 @@ $('sSweep').onclick=()=>{sShow('sweep',$('sUs').value);sSend('sweep');};
 document.querySelectorAll('.steps button').forEach(b=>b.onclick=()=>{$('sUs').value=b.dataset.us;$('sUs').oninput();});
 ['#ff3030','#ff9000','#ffe000','#30d060','#2090ff','#a050ff'].forEach(c=>{const b=document.createElement('button');b.style.background=c;
   b.onclick=()=>{$('col').value=c;send();};$('pre').appendChild(b);});
+// The SpaceMouse: its state comes over the WebSocket (after "spacemouse"), or from polling while that is down.
+const AX=['X','Y','Z','Rx','Ry','Rz'],SMS={off:'Not paired',searching:'Looking for a SpaceMouse in pairing mode…',
+  waiting:'Paired; waiting for it (move it to wake it up)',connecting:'Connecting…',setting_up:'Pairing…',connected:'Connected'};
+$('smAxes').innerHTML=AX.map((a,i)=>`<span>${a}</span><div class="ax"><i id="ax${i}"></i></div><output id="av${i}">0</output>`).join('');
+let smLast=0,smBtnCount=2;
+function smCmd(c){if(ws&&ws.readyState===1)ws.send('sm='+c);
+  else{const[a,...r]=c.split(':');fetch('api/spacemouse?action='+a+(r.length?'&addr='+r.join(':'):''),{method:'POST'}).catch(()=>{});}}
+function smShow(m){smLast=Date.now();
+  $('smState').textContent=m.ble&&m.ble!=='ready'?(m.ble==='off'?'Bluetooth is off (Wi-Fi settings)':'Bluetooth is starting…'):(SMS[m.state]||m.state);
+  $('smName').textContent=m.name?(m.name+(m.addr?' · '+m.addr:'')):(m.addr||'–');
+  $('smBat').textContent=m.battery>=0?m.battery+' %':'–';
+  $('smRate').textContent=m.state==='connected'?m.rate+' per second':'–';
+  $('smMsg').textContent=m.msg||'';
+  $('smPair').textContent=m.state==='searching'?'Stop looking':m.addr?'Pair another':'Pair a SpaceMouse';
+  $('smForget').disabled=!m.addr&&m.state!=='connected';
+  const f=m.found||[];$('smFound').innerHTML='';
+  if(f.length&&m.state!=='connected')for(const d of f){const b=document.createElement('button');
+    b.innerHTML=`<span>${(d.name||'(no name)').replace(/[<&]/g,'')}${d.hid?' · HID':''}</span><span style="color:var(--muted)">${d.rssi} dBm</span>`;
+    b.title='Connect to '+d.addr;b.onclick=()=>smCmd('connect:'+d.addr);$('smFound').appendChild(b);}
+  m.axes.forEach((v,i)=>{const p=Math.max(-1,Math.min(1,v/350))*50;const e=$('ax'+i);
+    e.style.left=(p<0?50+p:50)+'%';e.style.width=Math.abs(p)+'%';$('av'+i).textContent=v;});
+  let n=smBtnCount;while(m.buttons>>>n)n++;smBtnCount=n;
+  $('smBtns').innerHTML=Array.from({length:n},(_,i)=>`<b class="${m.buttons>>>i&1?'on':''}">${n===2?['Left','Right'][i]:i+1}</b>`).join('');
+  $('smRaw').innerHTML=(m.raw||[]).map(r=>`report ${r.id}: <code>${r.hex||'–'}</code>`).join('<br>')||'–';}
+$('smPair').onclick=()=>smCmd('pair');
+$('smForget').onclick=()=>{if(confirm('Forget the paired SpaceMouse?'))smCmd('forget');};
+(function smPoll(){if(Date.now()-smLast>2500)fetch('api/spacemouse',{cache:'no-store'}).then(r=>r.json()).then(smShow).catch(()=>{});
+  setTimeout(smPoll,1000);})();
 setMode('fixed',false);
 fetch('api/led').then(r=>r.json()).then(s=>{const hex='#'+s.hex;$('col').value=hex==='#000000'?'#00a0ff':hex;$('br').value=s.brightness;
   show(hex==='#000000'?'var(--bg)':hex,s.brightness);if(s.mode==='wifi')setMode('wifi',false);

@@ -25,6 +25,7 @@
 #include "lwip/sockets.h"
 #include "ping/ping_sock.h"
 #include "nvs.h"
+#include "spacemouse.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "turtle";
@@ -812,12 +813,23 @@ static httpd_handle_t server;
 static int stream_fds[MAX_STREAMS] = {-1, -1, -1};
 static portMUX_TYPE stream_mux = portMUX_INITIALIZER_UNLOCKED;
 
-static void stream_add(int fd) {
+static int sm_fds[MAX_STREAMS] = {-1, -1, -1};   // pages that follow the SpaceMouse (since 1.18.0)
+
+static void fds_add(int *list, int fd) {
     portENTER_CRITICAL(&stream_mux);
     bool known = false;
-    for (int i = 0; i < MAX_STREAMS; i++) known |= stream_fds[i] == fd;
-    for (int i = 0; i < MAX_STREAMS && !known; i++) if (stream_fds[i] < 0) { stream_fds[i] = fd; known = true; }
+    for (int i = 0; i < MAX_STREAMS; i++) known |= list[i] == fd;
+    for (int i = 0; i < MAX_STREAMS && !known; i++) if (list[i] < 0) { list[i] = fd; known = true; }
     portEXIT_CRITICAL(&stream_mux);
+}
+static void stream_add(int fd) { fds_add(stream_fds, fd); }
+
+// Pages that get pushed updates: every frame out at once. Without this (Nagle) the second small write of a frame
+// (httpd sends header and payload separately) waited for the ACK of the first, and ACKs come late while Bluetooth
+// keeps Wi-Fi in modem sleep: 1.19.0 got 1-3 SpaceMouse frames a second out instead of 30.
+static void no_delay(int fd) {
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
 }
 
 static bool stream_has_viewers(void) {
@@ -839,10 +851,12 @@ static void stream_send(void) {
     }
 }
 
-static void stream_send_text(const char *buf, int n) {
+static void fds_send(int *list, const char *buf, int n);
+static void stream_send_text(const char *buf, int n) { fds_send(stream_fds, buf, n); }
+static void fds_send(int *list, const char *buf, int n) {
     int fds[MAX_STREAMS], count = 0;
     portENTER_CRITICAL(&stream_mux);
-    for (int i = 0; i < MAX_STREAMS; i++) if (stream_fds[i] >= 0) fds[count++] = stream_fds[i];
+    for (int i = 0; i < MAX_STREAMS; i++) if (list[i] >= 0) fds[count++] = list[i];
     portEXIT_CRITICAL(&stream_mux);
     if (!count || !server) return;
     httpd_ws_frame_t frame = {.type = HTTPD_WS_TYPE_TEXT, .payload = (uint8_t *)buf, .len = n};
@@ -851,7 +865,7 @@ static void stream_send_text(const char *buf, int n) {
                      httpd_ws_send_frame_async(server, fds[k], &frame) == ESP_OK;
         if (!alive) {
             portENTER_CRITICAL(&stream_mux);
-            for (int i = 0; i < MAX_STREAMS; i++) if (stream_fds[i] == fds[k]) stream_fds[i] = -1;
+            for (int i = 0; i < MAX_STREAMS; i++) if (list[i] == fds[k]) list[i] = -1;
             portEXIT_CRITICAL(&stream_mux);
         }
     }
@@ -960,6 +974,72 @@ static int servo_json(char *out, size_t len) {
     return snprintf(out, len, ",\"servo\":\"%s\",\"servo_us\":%d", servo_mode == SERVO_OFF ? "off" : "sweep", servo_us);
 }
 
+// ------------------------------------------------------------------ SpaceMouse (since 1.18.0)
+// A 3Dconnexion SpaceMouse paired over Bluetooth (spacemouse.c); pages that sent "spacemouse" on the WebSocket get
+// its state at once when it changes (at most 30 times a second), and once a second anyway.
+static volatile bool sm_dirty;
+static void sm_changed(void) { sm_dirty = true; }
+
+static void sm_task(void *arg) {
+    char buf[1024];
+    int64_t last = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(33));
+        bool any = false;
+        for (int i = 0; i < MAX_STREAMS; i++) any |= sm_fds[i] >= 0;
+        int64_t now = esp_timer_get_time();
+        if (!any || (!sm_dirty && now - last < 1000000)) continue;
+        sm_dirty = false;
+        last = now;
+        fds_send(sm_fds, buf, spacemouse_json(buf, sizeof buf));
+    }
+}
+
+// "pair" (again: stop searching), "forget", "connect:aa:bb:cc:dd:ee:ff" (one of the devices a search found)
+static bool sm_command(const char *t) {
+    if (strcmp(t, "pair") == 0) spacemouse_pair();
+    else if (strcmp(t, "forget") == 0) spacemouse_forget();
+    else if (strncmp(t, "connect:", 8) == 0) spacemouse_connect_to(t + 8);
+    else return false;
+    return true;
+}
+
+// GET /api/spacemouse: the state (?map=1: its HID report map in hex); POST ?action=pair|forget|connect&addr=...
+static esp_err_t sm_handler(httpd_req_t *req) {
+    touch(req);
+    char q[64] = "", v[24];
+    httpd_req_get_url_query_str(req, q, sizeof q);
+    if (req->method == HTTP_POST) {
+        char cmd[40] = "";
+        if (httpd_query_key_value(q, "action", v, sizeof v) == ESP_OK) {
+            if (strcmp(v, "connect") == 0) {
+                char a[20] = "";
+                httpd_query_key_value(q, "addr", a, sizeof a);
+                snprintf(cmd, sizeof cmd, "connect:%s", a);
+            } else snprintf(cmd, sizeof cmd, "%s", v);
+        }
+        if (!sm_command(cmd)) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "action=pair, forget or connect&addr=aa:bb:cc:dd:ee:ff");
+        }
+        return httpd_resp_sendstr(req, "ok");
+    }
+    httpd_resp_set_type(req, "application/json");
+    if (httpd_query_key_value(q, "map", v, sizeof v) == ESP_OK) {
+        char *buf = malloc(1400);
+        if (!buf) return httpd_resp_send_500(req);
+        int n = snprintf(buf, 20, "{\"map\":\"");
+        n += spacemouse_report_map(buf + n, 1400 - n - 4);
+        strcpy(buf + n, "\"}");
+        esp_err_t err = httpd_resp_sendstr(req, buf);
+        free(buf);
+        return err;
+    }
+    char buf[1024];
+    spacemouse_json(buf, sizeof buf);
+    return httpd_resp_sendstr(req, buf);
+}
+
 // ------------------------------------------------------------------ web page
 
 static esp_err_t page_get(httpd_req_t *req) {
@@ -994,10 +1074,12 @@ static int parse_brightness(const char *t) {
 }
 
 // "rrggbb" or "rrggbb,brightness" (a colour: back to the fixed colour), ",brightness" (brightness only),
-// "mode=wifi" or "mode=fixed", "servo=off|sweep|<µs>". From the WebSocket and from Bluetooth.
+// "mode=wifi" or "mode=fixed", "servo=off|sweep|<µs>", "sm=pair|forget|connect:<address>" (the SpaceMouse).
+// From the WebSocket and from Bluetooth.
 static void set_from_text(const char *t) {
     unsigned int c;
     int b;
+    if (strncmp(t, "sm=", 3) == 0) { sm_command(t + 3); return; }
     if (strncmp(t, "servo=", 6) == 0) {
         if (servo_from_text(t + 6)) publish_state();
         return;
@@ -1030,7 +1112,12 @@ static esp_err_t ws_handler(httpd_req_t *req) {
     if (frame.type == HTTPD_WS_TYPE_TEXT) {
         buf[frame.len] = 0;
         touch_client(req);
-        if (strcmp(buf, "stream") == 0) stream_add(httpd_req_to_sockfd(req));
+        if (strcmp(buf, "stream") == 0) { no_delay(httpd_req_to_sockfd(req)); stream_add(httpd_req_to_sockfd(req)); }
+        else if (strcmp(buf, "spacemouse") == 0) {
+            no_delay(httpd_req_to_sockfd(req));
+            fds_add(sm_fds, httpd_req_to_sockfd(req));
+            sm_dirty = true;
+        }
         else if (strncmp(buf, "ping:", 5) == 0) {
             buf[1] = 'o';
             return httpd_ws_send_frame(req, &frame);
@@ -1078,7 +1165,7 @@ static void web_start(void) {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.lru_purge_enable = true;
     cfg.stack_size = 6144;
-    cfg.max_uri_handlers = 18;       // (16 in use: 10 here, 3 for the Wi-Fi settings page, 3 for the UDP test)
+    cfg.max_uri_handlers = 20;       // (18 in use: 12 here, 3 for the Wi-Fi settings page, 3 for the UDP test)
     cfg.send_wait_timeout = 2;       // a stalled viewer must not hold the others up for long
     httpd_handle_t srv;
     ESP_ERROR_CHECK(httpd_start(&srv, &cfg));
@@ -1093,6 +1180,8 @@ static void web_start(void) {
         {.uri = "/api/wifi/aps", .method = HTTP_GET, .handler = aps_get},
         {.uri = "/api/survey", .method = HTTP_GET, .handler = survey_handler},
         {.uri = "/api/survey", .method = HTTP_POST, .handler = survey_handler},
+        {.uri = "/api/spacemouse", .method = HTTP_GET, .handler = sm_handler},     // since 1.18.0
+        {.uri = "/api/spacemouse", .method = HTTP_POST, .handler = sm_handler},
         {.uri = "/ws", .method = HTTP_GET, .handler = ws_handler, .is_websocket = true},
     };
     for (int i = 0; i < sizeof uris / sizeof uris[0]; i++) httpd_register_uri_handler(srv, &uris[i]);
@@ -1120,11 +1209,13 @@ void app_main(void) {
     }
     web_start();
     publish_state();
+    spacemouse_init(sm_changed);                   // since 1.18.0: a SpaceMouse paired over Bluetooth (hooks into the start)
     closer_ble_start("turtle", set_from_text);     // since 1.13.0: the LED from a phone or laptop nearby, over Bluetooth
     xTaskCreate(led_task, "led", 4096, NULL, 4, NULL);
     survey_lock = xSemaphoreCreateMutex();
     xTaskCreate(wifi_task, "wifi-live", 4096, NULL, 3, NULL);
     xTaskCreate(survey_task, "survey", 8192, NULL, 2, NULL);      // (it also uploads: TLS)
     xTaskCreate(stats_task, "stats", 3072, NULL, 2, NULL);
+    xTaskCreate(sm_task, "sm-push", 4096, NULL, 3, NULL);
     ESP_LOGI(TAG, "Turtle running, firmware %s", closer_demo_version());
 }
