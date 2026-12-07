@@ -15,4 +15,15 @@ menu "Turtle demo"
         help
             ESP32-C5-DevKitC-1: GPIO25 sits next to GND and 5V on the header, so a servo's three-pin plug fits there.
             50 Hz pulses of 500 to 2500 µs, off until a page switches them on.
+    config TURTLE_ANT_GPIO
+        int "GPIO of the antenna switch (-1: none)"
+        default 26
+        range -1 28
+        help
+            Waveshare ESP32-C5-Zero: GPIO26 selects the antenna (low: on-board, high: external IPEX). Driven at
+            start-up, before Wi-Fi. On an ESP32-C5-DevKitC-1 GPIO26 is a free header pin; -1 leaves it alone.
+    config TURTLE_ANT_EXTERNAL
+        int "Antenna: 0 = on-board, 1 = external (IPEX)"
+        default 0
+        range 0 1
 endmenu

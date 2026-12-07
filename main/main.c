@@ -1190,7 +1190,14 @@ static void web_start(void) {
 }
 
 void app_main(void) {
-    closer_demo_start(NULL);            // (named after its key: turtle, turtle-2, ...) also initialises NVS
+#if CONFIG_TURTLE_ANT_GPIO >= 0
+    // Waveshare ESP32-C5-Zero: an antenna switch on GPIO 26, low = the on-board antenna. Before Wi-Fi starts.
+    // On a DevKitC-1 the pin is a free header pin, so the same image serves both boards.
+    gpio_config_t ant = {.pin_bit_mask = 1ULL << CONFIG_TURTLE_ANT_GPIO, .mode = GPIO_MODE_OUTPUT};
+    gpio_config(&ant);
+    gpio_set_level(CONFIG_TURTLE_ANT_GPIO, CONFIG_TURTLE_ANT_EXTERNAL ? 1 : 0);
+#endif
+    closer_demo_start(NULL);           // (named after its key: turtle, turtle-2, ...) also initialises NVS
     led_strip_config_t sc = {.strip_gpio_num = CONFIG_TURTLE_LED_GPIO, .max_leds = 1, .led_model = LED_MODEL_WS2812,
                              .color_component_format = LED_STRIP_COLOR_COMPONENT_FMT_GRB};
     led_strip_rmt_config_t rc = {.clk_src = RMT_CLK_SRC_DEFAULT, .resolution_hz = 10 * 1000 * 1000};
